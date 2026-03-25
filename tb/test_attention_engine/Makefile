@@ -2,6 +2,7 @@ TOPLEVEL_LANG = verilog
 VERILOG_SOURCES = \
     $(PWD)/../../rtl/common/hardcore_flex_defs.vh \
     $(PWD)/../../rtl/zone_a/softmax.v \
+    $(PWD)/../../rtl/compression/turboquant_decoder.v \
     $(PWD)/../../rtl/zone_a/attention_engine.v
 
 TOPLEVEL = attention_engine

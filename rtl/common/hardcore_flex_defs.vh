@@ -90,6 +90,11 @@
 `define REG_EXPERT_TILE_SIZE  16'h0104  // Bytes per expert tile
 `define REG_PREFETCH_ENABLE   16'h0108  // Enable MoE prefetch hint path
 
+// TurboQuant KV cache compression registers
+`define REG_TURBOQUANT_CFG    16'h010C  // TurboQuant configuration
+`define REG_TURBOQUANT_ROT_SEED_LO 16'h0110  // Rotation matrix seed [15:0]
+`define REG_TURBOQUANT_ROT_SEED_HI 16'h0114  // Rotation matrix seed [ROT_MAT_ADDR_W-1:16]
+
 // ----------------------------------------------------------------------------
 // Attention Variant Encoding
 // ----------------------------------------------------------------------------
@@ -104,6 +109,20 @@
 `define QUANT_INT4            2'b01
 `define QUANT_BF16            2'b10
 `define QUANT_MXFP4           2'b11
+
+// ----------------------------------------------------------------------------
+// TurboQuant KV Cache Compression Encoding (extends quant_format)
+// ----------------------------------------------------------------------------
+`define TURBOQUANT_NONE       2'b00  // No compression, standard BF16
+`define TURBOQUANT_TQ3        2'b01  // 3-bit PolarQuant (3.25 bits/value, 4.9x compression)
+`define TURBOQUANT_TQ4        2'b10  // 4-bit PolarQuant (4.25 bits/value, 3.8x compression)
+`define TURBOQUANT_RESERVED   2'b11  // Reserved for future modes
+
+// TurboQuant configuration register bits
+`define TURBOQUANT_ENABLE_BIT     0  // Enable TurboQuant decompression
+`define TURBOQUANT_MODE_BIT       1  // 0=TQ3, 1=TQ4
+`define TURBOQUANT_QJL_BIT        2  // Enable QJL 1-bit correction
+`define TURBOQUANT_ROT_SEED_START 8  // Start bit for rotation seed (8 bits)
 
 // ----------------------------------------------------------------------------
 // Activation Function Encoding

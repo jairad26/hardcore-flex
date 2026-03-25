@@ -94,6 +94,8 @@ module zone_a_top #(
     wire                        cfg_activation_fn, cfg_start, cfg_soft_reset;
     wire [`AXIL_DATA_WIDTH-1:0] cfg_weight_base_addr, cfg_expert_tile_size;
     wire                        cfg_prefetch_enable;
+    wire [15:0]                 cfg_turboquant_cfg;
+    wire [15:0]                 cfg_turboquant_rot_seed_lo;
 
     wire status_busy  = zone_a_busy;
     wire attn_done, router_done;
@@ -135,6 +137,8 @@ module zone_a_top #(
         .cfg_weight_base_addr (cfg_weight_base_addr),
         .cfg_expert_tile_size (cfg_expert_tile_size),
         .cfg_prefetch_enable  (cfg_prefetch_enable),
+        .cfg_turboquant_cfg   (cfg_turboquant_cfg),
+        .cfg_turboquant_rot_seed_lo (cfg_turboquant_rot_seed_lo),
         .status_busy        (status_busy),
         .status_done        (zone_a_done),
         .status_error       (1'b0)
@@ -186,6 +190,8 @@ module zone_a_top #(
         .cfg_d_head            (cfg_d_head),
         .cfg_seq_len           (cfg_seq_len),
         .cfg_attn_variant      (cfg_attn_variant),
+        .cfg_turboquant_cfg    (cfg_turboquant_cfg),
+        .cfg_turboquant_rot_seed_lo (cfg_turboquant_rot_seed_lo),
         .s_axis_hidden_tdata   (norm1_out_data),
         .s_axis_hidden_tvalid  (norm1_out_valid),
         .s_axis_hidden_tready  (),
@@ -202,6 +208,16 @@ module zone_a_top #(
         .kv_cache_wr_en        (),
         .kv_cache_rdata        ({DATA_WIDTH{1'b0}}),
         .kv_cache_rd_en        (),
+        .kv_compressed_addr    (),   // TODO: connect to compressed KV memory
+        .kv_compressed_rd_en   (),
+        .kv_compressed_rdata   (128'd0),
+        .kv_compressed_valid   (1'b0),
+        .tq_codebook_addr      (),   // TODO: connect to codebook BRAM
+        .tq_codebook_rdata     ({DATA_WIDTH{1'b0}}),
+        .tq_codebook_rd_en     (),
+        .tq_rot_mat_addr       (),   // TODO: connect to rotation matrix BRAM
+        .tq_rot_mat_rdata      ({DATA_WIDTH{1'b0}}),
+        .tq_rot_mat_rd_en      (),
         .busy                  (attn_busy),
         .done                  (attn_done)
     );
