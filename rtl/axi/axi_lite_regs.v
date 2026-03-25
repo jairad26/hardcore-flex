@@ -73,6 +73,10 @@ module axi_lite_regs #(
     output wire [DATA_WIDTH-1:0]   cfg_weight_base_addr,
     output wire [DATA_WIDTH-1:0]   cfg_expert_tile_size,
     output wire                    cfg_prefetch_enable,
+    
+    // TurboQuant KV cache compression config
+    output wire [15:0]             cfg_turboquant_cfg,    // {rot_seed_hi[7:0], qjl_en, mode, enable}
+    output wire [15:0]             cfg_turboquant_rot_seed_lo,
 
     // Status input (from Zone A/B)
     input  wire                    status_busy,
@@ -209,5 +213,9 @@ module axi_lite_regs #(
     assign cfg_weight_base_addr = regs[`REG_WEIGHT_BASE_ADDR >> 2];
     assign cfg_expert_tile_size = regs[`REG_EXPERT_TILE_SIZE >> 2];
     assign cfg_prefetch_enable  = regs[`REG_PREFETCH_ENABLE  >> 2][0];
+    
+    // TurboQuant config: combine rot_seed_hi[7:0] with {qjl_en, mode, enable}
+    assign cfg_turboquant_cfg      = regs[`REG_TURBOQUANT_CFG >> 2][15:0];
+    assign cfg_turboquant_rot_seed_lo = regs[`REG_TURBOQUANT_ROT_SEED_LO >> 2][15:0];
 
 endmodule

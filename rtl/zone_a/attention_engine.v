@@ -43,6 +43,23 @@ module attention_engine #(
     input  wire [31:0]             cfg_d_head,
     input  wire [31:0]             cfg_seq_len,
     input  wire [1:0]              cfg_attn_variant,   // MHA/GQA/MQA
+    
+    // -----------------------------------------------------------------------
+    // TurboQuant KV Cache Compression Configuration
+    // -----------------------------------------------------------------------
+    input  wire [15:0]             cfg_turboquant_cfg,      // {rot_seed_hi[7:0], qjl_en, mode, enable}
+    input  wire [15:0]             cfg_turboquant_rot_seed_lo,
+    
+    // TurboQuant mode decoding
+    wire                           turboquant_enable;
+    wire [1:0]                     turboquant_mode;
+    wire                           turboquant_qjl_en;
+    wire [13:0]                    turboquant_rot_seed;
+    
+    assign turboquant_enable = cfg_turboquant_cfg[0];
+    assign turboquant_mode   = cfg_turboquant_cfg[2:1];  // 0=TQ3, 1=TQ4
+    assign turboquant_qjl_en = cfg_turboquant_cfg[3];
+    assign turboquant_rot_seed = {cfg_turboquant_cfg[15:8], cfg_turboquant_rot_seed_lo[7:0]};
 
     // -----------------------------------------------------------------------
     // Hidden state input: AXI-Stream (one token embedding per beat)
@@ -70,12 +87,36 @@ module attention_engine #(
 
     // -----------------------------------------------------------------------
     // KV cache interface (read/write for autoregressive decode)
+    // Supports both BF16 (bypass) and TurboQuant compressed formats
     // -----------------------------------------------------------------------
     output wire [15:0]             kv_cache_addr,
     output wire [DATA_WIDTH-1:0]   kv_cache_wdata,
     output wire                    kv_cache_wr_en,
-    input  wire [DATA_WIDTH-1:0]   kv_cache_rdata,
+    input  wire [DATA_WIDTH-1:0]   kv_cache_rdata,      // BF16 data from cache
     output wire                    kv_cache_rd_en,
+    
+    // -----------------------------------------------------------------------
+    // Compressed KV Cache Interface (TurboQuant encoded data)
+    // 128-bit AXI-Stream for packed TQ3/TQ4 blocks from memory
+    // -----------------------------------------------------------------------
+    output wire [15:0]             kv_compressed_addr,
+    output wire                    kv_compressed_rd_en,
+    input  wire [127:0]            kv_compressed_rdata, // Packed 128-bit beats
+    input  wire                    kv_compressed_valid,
+    
+    // -----------------------------------------------------------------------
+    // TurboQuant Codebook Memory Interface (for Lloyd-Max dequantization)
+    // -----------------------------------------------------------------------
+    output wire [8:0]              tq_codebook_addr,    // {mode[0], reserved[1:0], angle_idx[5:0]}
+    input  wire [DATA_WIDTH-1:0]   tq_codebook_rdata,
+    output wire                    tq_codebook_rd_en,
+    
+    // -----------------------------------------------------------------------
+    // TurboQuant Rotation Matrix Memory Interface
+    // -----------------------------------------------------------------------
+    output wire [13:0]             tq_rot_mat_addr,
+    input  wire [DATA_WIDTH-1:0]   tq_rot_mat_rdata,
+    output wire                    tq_rot_mat_rd_en,
 
     // -----------------------------------------------------------------------
     // Status
@@ -101,6 +142,80 @@ module attention_engine #(
         S_DONE        = 4'd10;
 
     reg [`FSM_WIDTH-1:0] state, state_next;
+
+    // -----------------------------------------------------------------------
+    // TurboQuant Decoder Instance for KV Cache Decompression
+    // -----------------------------------------------------------------------
+    // When turboquant_enable is set, compressed KV data flows through decoder
+    // Otherwise, BF16 data bypasses directly from kv_cache_rdata
+    
+    wire [DATA_WIDTH-1:0]   kv_dequantized_data;    // Decoder output (BF16)
+    wire                    kv_dequantized_valid;
+    wire                    kv_dequantized_ready;
+    wire                    kv_dequantized_last;
+    wire                    tq_decoder_busy;
+    wire                    tq_decoder_block_done;
+    wire [15:0]             tq_decoder_error_count;
+    
+    // Decoder input stream (compressed data from memory)
+    reg [127:0]             tq_s_axis_tdata;
+    reg                     tq_s_axis_tvalid;
+    wire                    tq_s_axis_tready;
+    reg                     tq_s_axis_tlast;
+    reg [7:0]               tq_s_axis_tkeep;
+    
+    // Select between compressed (through decoder) or BF16 (bypass) KV data
+    wire [DATA_WIDTH-1:0] kv_data_selected;
+    wire                  kv_data_valid_selected;
+    
+    assign kv_data_selected       = turboquant_enable ? kv_dequantized_data : kv_cache_rdata;
+    assign kv_data_valid_selected = turboquant_enable ? kv_dequantized_valid : kv_cache_rd_en;
+
+    turboquant_decoder #(
+        .OUTPUT_WIDTH       (DATA_WIDTH),
+        .BLOCK_SIZE         (128),
+        .MAX_HEAD_DIM       (D_HEAD_MAX),
+        .NUM_CODEBOOKS      (2),
+        .CODEBOOK_ADDR_W    (8),
+        .ROT_MAT_ADDR_W     (14),
+        .PIPELINE_STAGES    (4)
+    ) u_turboquant_decoder (
+        .clk                (clk),
+        .rst_n              (rst_n),
+        
+        // Configuration
+        .cfg_enable         (turboquant_enable),
+        .cfg_quant_mode     (turboquant_mode),
+        .cfg_d_head         (cfg_d_head[15:0]),
+        .cfg_use_qjl        (turboquant_qjl_en),
+        .cfg_rot_seed       (turboquant_rot_seed),
+        
+        // Compressed data input (from memory interface)
+        .s_axis_tdata       (tq_s_axis_tdata),
+        .s_axis_tvalid      (tq_s_axis_tvalid),
+        .s_axis_tready      (tq_s_axis_tready),
+        .s_axis_tlast       (tq_s_axis_tlast),
+        .s_axis_tkeep       (tq_s_axis_tkeep),
+        
+        // Dequantized output (BF16)
+        .m_axis_tdata       (kv_dequantized_data),
+        .m_axis_tvalid      (kv_dequantized_valid),
+        .m_axis_tready      (kv_dequantized_ready),
+        .m_axis_tlast       (kv_dequantized_last),
+        
+        // Codebook memory interface
+        .codebook_addr      (tq_codebook_addr),
+        .codebook_rdata     (tq_codebook_rdata),
+        
+        // Rotation matrix memory interface
+        .rot_mat_addr       (tq_rot_mat_addr),
+        .rot_mat_rdata      (tq_rot_mat_rdata),
+        
+        // Status
+        .busy               (tq_decoder_busy),
+        .block_done         (tq_decoder_block_done),
+        .error_count        (tq_decoder_error_count)
+    );
 
     // -----------------------------------------------------------------------
     // Internal registers
@@ -270,12 +385,44 @@ module attention_engine #(
     assign weight_addr  = step_cnt;
     assign weight_rd_en = (state == S_LOAD_QKV_W);
 
-    assign kv_cache_addr  = {kv_head_idx, seq_idx[7:0]};   // Simplified addressing
+    // KV cache addressing (same for both compressed and BF16 modes)
+    assign kv_cache_addr  = {kv_head_idx, seq_idx[7:0]};
     assign kv_cache_wdata = {DATA_WIDTH{1'b0}};
-    assign kv_cache_wr_en = (state == S_KV_CACHE);
-    assign kv_cache_rd_en = (state == S_SCORE);
+    assign kv_cache_wr_en = (state == S_KV_CACHE) && !turboquant_enable; // Only write in BF16 mode
+    assign kv_cache_rd_en = (state == S_KV_CACHE) || (state == S_SCORE);
+    
+    // Compressed KV cache interface (only active in TurboQuant mode)
+    assign kv_compressed_addr  = {kv_head_idx, seq_idx[7:0]};
+    assign kv_compressed_rd_en = (state == S_KV_CACHE) && turboquant_enable;
+    
+    // Decoder control: feed compressed data when reading from cache in TQ mode
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            tq_s_axis_tdata  <= 128'd0;
+            tq_s_axis_tvalid <= 1'b0;
+            tq_s_axis_tlast  <= 1'b0;
+            tq_s_axis_tkeep  <= 8'hFF;
+        end else begin
+            if (turboquant_enable && kv_compressed_valid) begin
+                tq_s_axis_tdata  <= kv_compressed_rdata;
+                tq_s_axis_tvalid <= 1'b1;
+                // tlast asserted on last beat of block (depends on TQ3/TQ4 mode)
+                tq_s_axis_tlast  <= (seq_idx >= cfg_seq_len[15:0] - 1);
+            end else begin
+                tq_s_axis_tvalid <= 1'b0;
+                tq_s_axis_tlast  <= 1'b0;
+            end
+        end
+    end
+    
+    // Codebook and rotation matrix read enables
+    assign tq_codebook_rd_en = tq_decoder_busy;
+    assign tq_rot_mat_rd_en  = tq_decoder_busy;
+    
+    // Decoder output ready (always accept in this simplified implementation)
+    assign kv_dequantized_ready = 1'b1;
 
-    assign busy = (state != S_IDLE);
+    assign busy = (state != S_IDLE) || tq_decoder_busy;
     assign done = (state == S_DONE);
 
 endmodule
